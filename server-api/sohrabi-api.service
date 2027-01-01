@@ -1,0 +1,36 @@
+[Unit]
+Description=Sohrabi read-only mobile results
+After=network-online.target sohrabi-radar.service
+[Service]
+Type=exec
+User=sohrabiradar
+Group=sohrabiradar
+Slice=sohrabiradar.slice
+ExecStartPre=/opt/sohrabi-radar/budget-check
+ExecStart=/usr/bin/python3 -IB /opt/sohrabi-radar/radar_api.py
+LoadCredential=token:/etc/sohrabi-api/token
+LoadCredential=cert:/etc/sohrabi-api/cert
+LoadCredential=key:/etc/sohrabi-api/key
+Restart=on-failure
+RestartSec=15
+CPUQuota=5%
+MemoryMax=96M
+MemorySwapMax=0
+TasksMax=12
+Nice=15
+IPAccounting=yes
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

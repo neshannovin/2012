@@ -1,0 +1,599 @@
+name: Sohrabi Build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sohrabi-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RADAR_HOST: ${{ vars.RADAR_HOST }}
+  RADAR_BRANCH: ${{ github.event.repository.default_branch }}
+  FLUTTER_CHANNEL: stable
+  FLUTTER_VERSION: "3.50.3"
+  MOBILE_VERSION: "v0.0.0-20261210021432-8278c22f72ca"
+  NDK_VERSION: "28.2.13676358"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # Default to a fixed Aether source revision. AETHER_REF may override it.
+  AETHER_REF: ${{ vars.AETHER_REF || '84b2eb3c1a7d8f6135c5b1d40bb71baa0ecfaa6c' }}
+
+jobs:
+  delivery:
+    name: Prepare download location
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: Create a draft for this build
+        id: create
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          title="Sohrabi build #$GITHUB_RUN_NUMBER (attempt $GITHUB_RUN_ATTEMPT)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            title="Sohrabi $tag"
+          fi
+          id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$title" \
+            -F draft=true -f body="Build $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID · $GITHUB_SHA" --jq '.id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+          echo "Download **$title** from [Releases]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases) after each platform finishes." >> "$GITHUB_STEP_SUMMARY"
+      - if: github.event_name == 'pull_request'
+        run: echo "Pull requests only build and test."
+
+  core:
+    name: Core tests (Go)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: core/go.sum
+      - name: Resolve modules (including Xray)
+        run: go mod tidy
+      - name: Build everything
+        run: go build ./...
+      - name: Sohrabi tests (blocking)
+        run: go test -count=1 ./sohrabi/... ./mobile/... ./internal/dnscache/... ./internal/fakedns/... ./internal/config/... ./internal/logger/...
+      - name: Full upstream suite
+        continue-on-error: true
+        run: go test -count=1 -timeout 25m ./...
+
+  android:
+    needs: delivery
+    permissions:
+      contents: write
+    name: Android APK
+    runs-on: ubuntu-24.04
+    env:
+      NATIVE_PLATFORM: android
+    steps:
+      - name: Reclaim runner disk (keep Android SDK and tool cache)
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune --all --force --volumes || true
+          df -h
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            .github/workflows/build.yml
+            app/pubspec.lock
+            app/tool/patch_platforms.py
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: android-actions/setup-android@v3
+        with:
+          # The legacy 'tools' package no longer exists in cmdline-tools 16+.
+          packages: platform-tools
+      - name: Install common Android NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;$NDK_VERSION"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ndk="$sdk/ndk/$NDK_VERSION"
+          test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          # Hosted runners carry other NDKs; only the version above is used.
+          find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d ! -name "$NDK_VERSION" -exec rm -rf {} +
+          df -h
+      - name: Generate Flutter platform host
+        working-directory: app
+        run: |
+          flutter create --no-pub --org app --project-name sohrabi --platforms android .
+          # Flutter 3.50.3 seeds an SDK-only lock even with --no-pub.
+          git restore --source=HEAD --worktree -- pubspec.lock
+          git diff --exit-code HEAD -- pubspec.yaml pubspec.lock
+          if grep -q "MyApp" test/widget_test.dart 2>/dev/null; then rm -f test/widget_test.dart; fi
+          python3 tool/patch_platforms.py android
+          python3 tool/fetch_fonts.py
+          python3 tool/resolve_packages.py
+          git diff --exit-code HEAD -- pubspec.yaml pubspec.lock
+          dart analyze lib test tool
+      - name: Clone Aether source (includes quiche submodules)
+        run: bash scripts/native/fetch-aether.sh
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build nasm clang libclang-dev pkg-config
+      - name: Build Aether CLI for arm64-v8a
+        run: bash scripts/native/build-aether-android.sh
+      - name: Build Psiphon CLI for arm64-v8a
+        run: bash scripts/native/build-psiphon-android.sh
+      - name: Fetch optional signed Psiphon server list
+        continue-on-error: true
+        run: bash scripts/native/fetch-psiphon-servers.sh
+      - name: Fetch optional Iran routing databases
+        continue-on-error: true
+        run: |
+          python3 scripts/native/fetch-routing-assets.py
+          mkdir -p app/android/app/src/main/assets/xray
+          cp .native-dist/routing/* app/android/app/src/main/assets/xray/
+      - name: Build Mihomo for Android
+        run: bash scripts/native/build-mihomo.sh android
+      - name: Stage application and optional native notices in APK assets
+        run: |
+          mkdir -p app/android/app/src/main/assets/sohrabi/licenses
+          cp LICENSE app/android/app/src/main/assets/sohrabi/licenses/Sohrabi-GPL-3.0.txt
+          cp NOTICE.md app/android/app/src/main/assets/sohrabi/licenses/
+          cp -R LICENSES/. app/android/app/src/main/assets/sohrabi/licenses/
+          if [ -d .native-dist/android/LICENSES ]; then
+            mkdir -p app/android/app/src/main/assets/sohrabi/licenses
+            cp -R .native-dist/android/LICENSES/. app/android/app/src/main/assets/sohrabi/licenses/
+          fi
+      - name: Build Go core AAR (Xray + gomobile + tun2socks)
+        working-directory: core
+        run: |
+          go mod tidy
+          # Keep bind in go.mod until binding; tidy after go get removes it!
+          go get "golang.org/x/mobile/bind@$MOBILE_VERSION"
+          mobile_version="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"
+          go install "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          mkdir -p ../app/android/app/libs
+          trap 'go clean -cache; df -h' EXIT
+          df -h
+          gomobile init
+          gomobile bind -v -target=android/arm64 \
+            -androidapi 29 -javapkg=app.sohrabi.core \
+            -trimpath -ldflags="-s -w -X sohrabi-core/internal/version.BuildVersion=sohrabi-${GITHUB_REF_NAME}" \
+            -o ../app/android/app/libs/sohrabi.aar ./mobile
+          ls -la ../app/android/app/libs
+      - name: Remove native intermediates before Gradle
+        if: always()
+        run: |
+          rm -rf .native-src .native-build
+          go clean -cache
+          df -h
+      - name: Flutter dependencies and icons
+        working-directory: app
+        run: |
+          dart run flutter_launcher_icons || echo "icon generation skipped"
+      - name: Android networking regression tests (blocking)
+        working-directory: app
+        run: |
+          dart tool/check_startup.dart
+          python3 -B ../server-api/test_pair.py
+          python3 -B ../server-api/test_public.py
+          flutter test --no-pub test/subscription_test.dart test/catalog_seed_test.dart test/source_refresh_test.dart
+      - name: Flutter build (Android arm64-v8a)
+        working-directory: app
+        run: |
+          set -euo pipefail
+          df -h
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home/init.d"
+          init="$gradle_home/init.d/sohrabi-central.init.gradle"
+          log="$RUNNER_TEMP/sohrabi-gradle.log"
+          trap 'rm -f "$init" "$log"' EXIT
+
+          # Flutter's Gradle plugin is an included build with its own settings.
+          # Install before plugin resolution, including for that build. Never
+          # add project repositories under Flutter's FAIL_ON_PROJECT_REPOS.
+          cat > "$RUNNER_TEMP/sohrabi-central.gradle" <<'GRADLE'
+          import org.gradle.api.initialization.resolve.RepositoriesMode
+
+          def addMirror = { repos ->
+              repos.maven {
+                  name = "SohrabiCentralMirror"
+                  url = new URI("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+          }
+          gradle.beforeSettings { settings ->
+              addMirror(settings.pluginManagement.repositories)
+              addMirror(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.settingsEvaluated { settings ->
+              def plugins = settings.pluginManagement.repositories
+              // A custom plugin repository replaces Gradle's implicit portal.
+              // Flutter's included build relies on that default for kotlin-dsl.
+              if (plugins.size() == 1 && plugins.findByName("SohrabiCentralMirror") != null) {
+                  plugins.gradlePluginPortal()
+              }
+              def allowProjectRepos = settings.dependencyResolutionManagement.repositoriesMode.get() == RepositoriesMode.PREFER_PROJECT
+              gradle.projectsLoaded { build ->
+                  build.rootProject.allprojects { project ->
+                      addMirror(project.buildscript.repositories)
+                      if (allowProjectRepos) {
+                          addMirror(project.repositories)
+                      }
+                  }
+              }
+          }
+          GRADLE
+
+          # Limit simultaneous cold-cache downloads. Preserve Gradle's normal
+          # cache across attempts and never delete the native AAR or binaries.
+          printf '\norg.gradle.workers.max=2\n' >> android/gradle.properties
+          delays=(0 45 90 180)
+          for i in "${!delays[@]}"; do
+            if (( i > 0 )); then
+              wait_seconds=$((delays[i] + RANDOM % 16))
+              echo "::warning::Temporary dependency download failure. Retrying in ${wait_seconds}s."
+              sleep "$wait_seconds"
+            fi
+            if (( i % 2 == 0 )); then
+              cp "$RUNNER_TEMP/sohrabi-central.gradle" "$init"
+              echo "APK attempt $((i+1))/4: Google Cloud Maven Central mirror first"
+            else
+              rm -f "$init"
+              echo "APK attempt $((i+1))/4: original Flutter repositories"
+            fi
+            if flutter build apk --dart-define="RADAR_HOST=${RADAR_HOST:-$(tr -d '[:space:]' < ../server-url.txt)}" --dart-define="RADAR_BRANCH=$RADAR_BRANCH" --dart-define="RADAR_REPO=$GITHUB_REPOSITORY" --no-pub --release --split-per-abi --target-platform android-arm64 2>&1 | tee "$log"; then
+              break
+            else
+              code=${PIPESTATUS[0]}
+              if (( code == 0 )); then exit 1; fi
+            fi
+            # Preserve the actual build error. Never retry compilation failures.
+            if (( i == 3 )) || ! grep -Eiq 'Could not (resolve|download|get resource|GET|HEAD)|Could not determine the dependencies|Could not install Gradle distribution|downloading artifacts' "$log" ||
+               ! grep -Eiq 'status code (408|429|500|502|503|504)|Too Many Requests|[Tt]imed out|Connection reset|Temporary failure in name resolution|UnknownHostException|Network is unreachable' "$log"; then
+              exit "$code"
+            fi
+          done
+          df -h
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/Sohrabi-android-arm64-v8a.apk
+      - name: List packaged native cores
+        run: |
+          for apk in dist/*.apk; do
+            echo "Native entries: $apk"
+            unzip -Z1 "$apk" | grep '^lib/' || true
+          done
+          for cli in libmihomo.so libaether.so libpsiphon-tunnel-core.so; do
+            unzip -p dist/Sohrabi-android-arm64-v8a.apk "lib/arm64-v8a/$cli" > "$RUNNER_TEMP/$cli"
+            test -s "$RUNNER_TEMP/$cli"
+            readelf -h "$RUNNER_TEMP/$cli" | grep -q 'AArch64'
+          done
+      - name: Package Ubuntu DNS companion
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dns"
+          (cd core && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/dns/sohrabi-dns" ./cmd/server)
+          cp core/server_config.toml.simple dns-server/setup.py "$RUNNER_TEMP/dns/"
+          tar -czf dist/Sohrabi-DNS-Ubuntu-amd64.tar.gz -C "$RUNNER_TEMP/dns" .
+      - &deliver
+        name: Upload packages and source directly to the draft release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.delivery.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          python -I - <<'PYTHON'
+          import hashlib, http.client, json, os, time, urllib.parse, zipfile
+          from pathlib import Path
+          repo = os.environ["GITHUB_REPOSITORY"]
+          rid = os.environ["RELEASE_ID"]
+          if not rid.isdigit():
+              raise SystemExit("Missing draft release ID")
+          base = f"/repos/{repo}/releases/{rid}"
+          platform = os.environ["NATIVE_PLATFORM"]
+          dist = Path("dist")
+          required = dist / {"android":"Sohrabi-android-arm64-v8a.apk","windows":"Sohrabi-windows-x64.zip"}[platform]
+          files = [required]
+          if platform == "android": files.append(dist / "Sohrabi-DNS-Ubuntu-amd64.tar.gz")
+          setup = dist / "Sohrabi-windows-x64-setup.exe"
+          if platform == "windows" and setup.is_file() and os.environ.get("INSTALLER_OK") == "true":
+              files.append(setup)
+          extras = sorted(Path(".native-dist").rglob("*.tar.gz"))
+          notices = Path(".native-dist") / platform / "LICENSES"
+          if notices.is_dir():
+              bundle = dist / f"Sohrabi-{platform}-notices.zip"
+              with zipfile.ZipFile(bundle,"w",zipfile.ZIP_DEFLATED) as z:
+                  for p in sorted(notices.rglob("*")):
+                      if p.is_file() and not p.is_symlink():
+                          z.write(p, p.relative_to(notices))
+              files.append(bundle)
+          files.extend(extras)
+          def api(method, path, file=None):
+              headers = {"Authorization":"Bearer "+os.environ["GH_TOKEN"], "User-Agent":"Sohrabi-CI", "Accept":"application/vnd.github+json"}
+              host = "uploads.github.com" if file else "api.github.com"
+              conn = http.client.HTTPSConnection(host, timeout=300)
+              try:
+                  if file:
+                      headers.update({"Content-Length":str(file.stat().st_size),"Content-Type":"application/octet-stream"})
+                      with file.open("rb") as body:
+                          conn.request(method,path,body=body,headers=headers)
+                  else:
+                      conn.request(method,path,headers=headers)
+                  response = conn.getresponse()
+                  raw = response.read()
+                  if response.status in (502,503,504,500,429,408,422):
+                      raise OSError("GitHub HTTP "+str(response.status))
+                  if response.status not in (200,201):
+                      raise SystemExit(f"Release API HTTP {response.status}: {raw[:300]!r}")
+                  return json.loads(raw)
+              finally:
+                  conn.close()
+          checks = dist / f"Sohrabi-{platform}-SHA256.txt"
+          records = []
+          for file in files+[checks]:
+              if file == checks:
+                  checks.write_bytes(("".join(records)).encode())
+              size = file.stat().st_size
+              if not 0 < size < 2**31 or file.is_symlink():
+                  raise SystemExit(f"Invalid asset: {file}")
+              digest = hashlib.sha256()
+              with file.open("rb") as stream:
+                  for chunk in iter(lambda:stream.read(1024*1024), b""):
+                      digest.update(chunk)
+              sha = digest.hexdigest()
+              name = (platform+"-" if file in extras else "") + file.name
+              for attempt in range(4):
+                  try:
+                      draft = api("GET",base)
+                      if not draft["draft"] or draft["target_commitish"] != os.environ["GITHUB_SHA"]:
+                          raise SystemExit("Refusing to modify a published or unrelated release")
+                      previous = {a["name"]:a for a in draft["assets"]}
+                      candidate = name
+                      suffix = 0
+                      while candidate in previous:
+                          old = previous[candidate]
+                          if old["state"]=="uploaded" and old["size"]==size and old.get("digest")=="sha256:"+sha:
+                              asset = old
+                              break
+                          suffix += 1
+                          candidate = f"retry-{os.environ['GITHUB_RUN_ATTEMPT']}-{suffix}-{name}"
+                      else:
+                          asset = api("POST",base+"/assets?"+urllib.parse.urlencode({"name":candidate}),file)
+                      if asset["state"]!="uploaded" or asset["size"]!=size or asset.get("digest") not in (None,"sha256:"+sha):
+                          raise SystemExit(f"Upload verification failed for {candidate}")
+                      print(f"Uploaded {candidate} ({size} bytes)",flush=True)
+                      records.append(f"{sha}  {candidate}\n")
+                      break
+                  except (OSError,http.client.HTTPException) as error:
+                      if attempt==3:
+                          raise
+                      print(f"Retrying {name}: {error}",flush=True)
+                      time.sleep(5*2**attempt)
+          PYTHON
+          echo "Download $NATIVE_PLATFORM files from [Releases]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases) · build #$GITHUB_RUN_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: delivery
+    permissions:
+      contents: write
+    name: Windows x64
+    runs-on: windows-2022
+    env:
+      NATIVE_PLATFORM: windows
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build Go sidecar
+        working-directory: core
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go mod tidy
+          go build -trimpath -ldflags "-s -w -H windowsgui -X sohrabi-core/internal/version.BuildVersion=sohrabi-${GITHUB_REF_NAME}" -o sohrabi-core.exe ./cmd/sohrabi-core
+      - name: Clone optional Aether source
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/native/fetch-aether.sh
+      - name: Set up optional Rust MSVC toolchain
+        continue-on-error: true
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Set up MSVC environment
+        continue-on-error: true
+        uses: ilammy/msvc-dev-cmd@v1
+      # Match patterniha/Aether .github/workflows/release.yml desktop prerequisites.
+      - name: Install CMake and Ninja
+        continue-on-error: true
+        uses: lukka/get-cmake@latest
+      - name: Install NASM
+        continue-on-error: true
+        uses: ilammy/setup-nasm@v1
+      - name: Configure LLVM for BoringSSL bindgen
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            throw "Runner LLVM/libclang is missing; install LLVM before building Aether."
+          }
+          "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvm | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build optional Aether CLI (MSVC)
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/native/build-aether-windows.sh
+      - name: Build optional Psiphon CLI
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/native/build-psiphon-windows.sh
+      - name: Checksum-verified official Aether/Psiphon fallback
+        continue-on-error: true
+        shell: bash
+        run: python scripts/native/fetch-aether-windows-release.py
+      - name: Build Mihomo for Windows
+        shell: bash
+        run: bash scripts/native/build-mihomo.sh windows
+      - name: Report optional Windows core availability
+        shell: pwsh
+        run: |
+          foreach ($name in @("mihomo.exe", "aether.exe", "psiphon-tunnel-core.exe")) {
+            if (!(Test-Path ".native-dist/windows/$name") -and !(Test-Path ".native-dist/windows/pt/$name")) {
+              throw "$name is required for the default Aether chain."
+            } else {
+              $binary = ".native-dist/windows/$name"
+              if (!(Test-Path $binary)) { $binary = ".native-dist/windows/pt/$name" }
+              Get-Item $binary | Select-Object Name, Length
+              Get-FileHash $binary -Algorithm SHA256
+            }
+          }
+      - name: Fetch optional signed Psiphon server list
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/native/fetch-psiphon-servers.sh
+      - name: Fetch optional Iran routing databases
+        continue-on-error: true
+        shell: bash
+        run: python scripts/native/fetch-routing-assets.py
+      - name: Generate Flutter platform host
+        working-directory: app
+        shell: bash
+        run: |
+          flutter create --no-pub --org app --project-name sohrabi --platforms windows .
+          # Flutter 3.50.3 seeds an SDK-only lock even with --no-pub.
+          git restore --source=HEAD --worktree -- pubspec.lock
+          git diff --exit-code HEAD -- pubspec.yaml pubspec.lock
+          if grep -q "MyApp" test/widget_test.dart 2>/dev/null; then rm -f test/widget_test.dart; fi
+          python tool/patch_platforms.py windows
+          python tool/fetch_fonts.py
+          python tool/resolve_packages.py
+          git diff --exit-code HEAD -- pubspec.yaml pubspec.lock
+          dart analyze lib test tool
+      - name: Flutter build
+        working-directory: app
+        shell: bash
+        run: |
+          dart run flutter_launcher_icons || echo "icon generation skipped; native Windows ICO is patched separately"
+          # flutter_launcher_icons may rewrite Runner.rc/app_icon.ico; enforce
+          # the branded native Windows PE icon immediately before compilation.
+          python tool/patch_platforms.py windows
+          flutter build windows --dart-define="RADAR_HOST=${RADAR_HOST:-$(tr -d '[:space:]' < ../server-url.txt)}" --dart-define="RADAR_BRANCH=$RADAR_BRANCH" --dart-define="RADAR_REPO=$GITHUB_REPOSITORY" --no-pub --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $rel = "app/build/windows/x64/runner/Release"
+          Copy-Item core/sohrabi-core.exe $rel/
+          # App-local MSVC runtime: Aether/BoringSSL and Flutter must not depend
+          # on a developer's globally installed Visual C++ redistributable.
+          if ($env:VCToolsRedistDir) {
+            Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/*.dll" -ErrorAction SilentlyContinue |
+              ForEach-Object { Copy-Item $_.FullName $rel/ -Force }
+          }
+          if (Test-Path .native-dist/windows) {
+            Get-ChildItem .native-dist/windows | ForEach-Object {
+              Copy-Item $_.FullName $rel/ -Recurse -Force
+            }
+          }
+          if ((Test-Path .native-dist/routing/geoip.dat) -and (Test-Path .native-dist/routing/geosite.dat)) {
+            Copy-Item .native-dist/routing/geoip.dat $rel/
+            Copy-Item .native-dist/routing/geosite.dat $rel/
+            Copy-Item .native-dist/routing/rules-metadata.json "$rel/xray-rules-metadata.json"
+          }
+          Copy-Item LICENSE $rel/LICENSE.txt
+          Copy-Item NOTICE.md $rel/NOTICE.md
+          New-Item -ItemType Directory -Force "$rel/LICENSES" | Out-Null
+          Copy-Item LICENSES/* "$rel/LICENSES/" -Force
+          New-Item -ItemType Directory -Force "$rel/tools" | Out-Null
+          Copy-Item scripts/windows/scoped-kill-switch.ps1 "$rel/tools/"
+          Copy-Item app/assets/fonts/OFL.txt "$rel/LICENSES/Vazirmatn-OFL.txt"
+          if (Test-Path .native-dist/routing/Loyalsoldier-LICENSE.txt) {
+            Copy-Item .native-dist/routing/Loyalsoldier-LICENSE.txt "$rel/LICENSES/"
+            Copy-Item .native-dist/routing/ROUTING-DATA-NOTICE.txt "$rel/LICENSES/"
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "$rel/*" -DestinationPath dist/Sohrabi-windows-x64.zip -Force
+      - name: Installer (Inno Setup)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DSourceDir="$PWD\app\build\windows\x64\runner\Release" /DOutDir="$PWD\dist" installer\sohrabi.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "INSTALLER_OK=true" >> $env:GITHUB_ENV
+      - *deliver
+
+  release:
+    name: Publish completed version tag
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [delivery, core, android, windows]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.delivery.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          path="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          gh api "$path" | jq -e --arg tag "$GITHUB_REF_NAME" '.draft and .tag_name == $tag and ([.assets[] | select(.state == "uploaded") | .name] | any(endswith(".apk")) and any(endswith("windows-x64.zip")))'
+          gh api --method PATCH "$path" -F draft=false --jq '.html_url'

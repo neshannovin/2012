@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+/app/pubspec.lock text eol=lf
+*.sh text eol=lf
+*.ttf binary
+/server-api/catalog.txt text eol=lf
+/server-api/*.py text eol=lf
+/server-api/*.service text eol=lf

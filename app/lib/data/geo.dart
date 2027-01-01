@@ -1,0 +1,427 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+class Country {
+  const Country(this.iso, this.fa, this.en, this.lat, this.lon);
+  final String iso;
+  final String fa;
+  final String en;
+  final double lat;
+  final double lon;
+  String get flag => String.fromCharCodes(iso.codeUnits.map((c) => 0x1F1E6 + c - 65));
+  String name(bool isFa) => isFa ? fa : en;
+}
+
+const unknownCountry = Country('XX', 'نامشخص', 'Unknown', 0, 0);
+const iranCountry = Country('IR', 'ایران', 'Iran', 32.4, 53.7);
+
+const countries = <String, Country>{
+  'US': Country('US', 'آمریکا', 'United States', 39.8, -98.6),
+  'CA': Country('CA', 'کانادا', 'Canada', 56.1, -106.3),
+  'MX': Country('MX', 'مکزیک', 'Mexico', 23.6, -102.5),
+  'BR': Country('BR', 'برزیل', 'Brazil', -14.2, -51.9),
+  'AR': Country('AR', 'آرژانتین', 'Argentina', -38.4, -63.6),
+  'CL': Country('CL', 'شیلی', 'Chile', -35.7, -71.5),
+  'CO': Country('CO', 'کلمبیا', 'Colombia', 4.6, -74.3),
+  'PE': Country('PE', 'پرو', 'Peru', -9.2, -75.0),
+  'GB': Country('GB', 'بریتانیا', 'United Kingdom', 54.0, -2.5),
+  'IE': Country('IE', 'ایرلند', 'Ireland', 53.4, -8.2),
+  'FR': Country('FR', 'فرانسه', 'France', 46.2, 2.2),
+  'DE': Country('DE', 'آلمان', 'Germany', 51.2, 10.4),
+  'NL': Country('NL', 'هلند', 'Netherlands', 52.1, 5.3),
+  'BE': Country('BE', 'بلژیک', 'Belgium', 50.5, 4.5),
+  'LU': Country('LU', 'لوکزامبورگ', 'Luxembourg', 49.8, 6.1),
+  'CH': Country('CH', 'سوئیس', 'Switzerland', 46.8, 8.2),
+  'AT': Country('AT', 'اتریش', 'Austria', 47.5, 14.6),
+  'IT': Country('IT', 'ایتالیا', 'Italy', 41.9, 12.6),
+  'ES': Country('ES', 'اسپانیا', 'Spain', 40.5, -3.7),
+  'PT': Country('PT', 'پرتغال', 'Portugal', 39.4, -8.2),
+  'SE': Country('SE', 'سوئد', 'Sweden', 60.1, 18.6),
+  'NO': Country('NO', 'نروژ', 'Norway', 60.5, 8.5),
+  'FI': Country('FI', 'فنلاند', 'Finland', 61.9, 25.7),
+  'DK': Country('DK', 'دانمارک', 'Denmark', 56.3, 9.5),
+  'IS': Country('IS', 'ایسلند', 'Iceland', 64.9, -19.0),
+  'PL': Country('PL', 'لهستان', 'Poland', 51.9, 19.1),
+  'CZ': Country('CZ', 'چک', 'Czechia', 49.8, 15.5),
+  'SK': Country('SK', 'اسلواکی', 'Slovakia', 48.7, 19.7),
+  'HU': Country('HU', 'مجارستان', 'Hungary', 47.2, 19.5),
+  'RO': Country('RO', 'رومانی', 'Romania', 45.9, 25.0),
+  'BG': Country('BG', 'بلغارستان', 'Bulgaria', 42.7, 25.5),
+  'GR': Country('GR', 'یونان', 'Greece', 39.1, 21.8),
+  'RS': Country('RS', 'صربستان', 'Serbia', 44.0, 21.0),
+  'HR': Country('HR', 'کرواسی', 'Croatia', 45.1, 15.2),
+  'SI': Country('SI', 'اسلوونی', 'Slovenia', 46.2, 14.9),
+  'AL': Country('AL', 'آلبانی', 'Albania', 41.2, 20.2),
+  'MD': Country('MD', 'مولداوی', 'Moldova', 47.4, 28.4),
+  'UA': Country('UA', 'اوکراین', 'Ukraine', 48.4, 31.2),
+  'BY': Country('BY', 'بلاروس', 'Belarus', 53.7, 27.9),
+  'LT': Country('LT', 'لیتوانی', 'Lithuania', 55.2, 23.9),
+  'LV': Country('LV', 'لتونی', 'Latvia', 56.9, 24.6),
+  'EE': Country('EE', 'استونی', 'Estonia', 58.6, 25.0),
+  'RU': Country('RU', 'روسیه', 'Russia', 61.5, 90.0),
+  'CY': Country('CY', 'قبرس', 'Cyprus', 35.1, 33.4),
+  'TR': Country('TR', 'ترکیه', 'Turkey', 39.0, 35.2),
+  'IR': Country('IR', 'ایران', 'Iran', 32.4, 53.7),
+  'IQ': Country('IQ', 'عراق', 'Iraq', 33.2, 43.7),
+  'AM': Country('AM', 'ارمنستان', 'Armenia', 40.1, 45.0),
+  'AZ': Country('AZ', 'آذربایجان', 'Azerbaijan', 40.1, 47.6),
+  'GE': Country('GE', 'گرجستان', 'Georgia', 42.3, 43.4),
+  'AE': Country('AE', 'امارات', 'UAE', 23.4, 53.8),
+  'SA': Country('SA', 'عربستان', 'Saudi Arabia', 23.9, 45.1),
+  'QA': Country('QA', 'قطر', 'Qatar', 25.4, 51.2),
+  'BH': Country('BH', 'بحرین', 'Bahrain', 26.0, 50.6),
+  'KW': Country('KW', 'کویت', 'Kuwait', 29.3, 47.5),
+  'OM': Country('OM', 'عمان', 'Oman', 21.5, 55.9),
+  'IL': Country('IL', 'اسرائیل', 'Israel', 31.0, 34.9),
+  'JO': Country('JO', 'اردن', 'Jordan', 30.6, 36.2),
+  'EG': Country('EG', 'مصر', 'Egypt', 26.8, 30.8),
+  'KZ': Country('KZ', 'قزاقستان', 'Kazakhstan', 48.0, 66.9),
+  'UZ': Country('UZ', 'ازبکستان', 'Uzbekistan', 41.4, 64.6),
+  'AF': Country('AF', 'افغانستان', 'Afghanistan', 33.9, 67.7),
+  'PK': Country('PK', 'پاکستان', 'Pakistan', 30.4, 69.3),
+  'IN': Country('IN', 'هند', 'India', 20.6, 78.9),
+  'BD': Country('BD', 'بنگلادش', 'Bangladesh', 23.7, 90.4),
+  'LK': Country('LK', 'سریلانکا', 'Sri Lanka', 7.9, 80.8),
+  'CN': Country('CN', 'چین', 'China', 35.9, 104.2),
+  'HK': Country('HK', 'هنگ‌کنگ', 'Hong Kong', 22.3, 114.2),
+  'TW': Country('TW', 'تایوان', 'Taiwan', 23.7, 121.0),
+  'JP': Country('JP', 'ژاپن', 'Japan', 36.2, 138.3),
+  'KR': Country('KR', 'کره جنوبی', 'South Korea', 35.9, 127.8),
+  'MN': Country('MN', 'مغولستان', 'Mongolia', 46.9, 103.8),
+  'VN': Country('VN', 'ویتنام', 'Vietnam', 14.1, 108.3),
+  'TH': Country('TH', 'تایلند', 'Thailand', 15.9, 100.9),
+  'KH': Country('KH', 'کامبوج', 'Cambodia', 12.6, 104.9),
+  'MY': Country('MY', 'مالزی', 'Malaysia', 4.2, 101.9),
+  'SG': Country('SG', 'سنگاپور', 'Singapore', 1.35, 103.8),
+  'ID': Country('ID', 'اندونزی', 'Indonesia', -0.8, 113.9),
+  'PH': Country('PH', 'فیلیپین', 'Philippines', 12.9, 121.8),
+  'AU': Country('AU', 'استرالیا', 'Australia', -25.3, 133.8),
+  'NZ': Country('NZ', 'نیوزیلند', 'New Zealand', -40.9, 174.9),
+  'ZA': Country('ZA', 'آفریقای جنوبی', 'South Africa', -30.6, 22.9),
+  'NG': Country('NG', 'نیجریه', 'Nigeria', 9.1, 8.7),
+  'KE': Country('KE', 'کنیا', 'Kenya', -0.02, 37.9),
+  'MA': Country('MA', 'مراکش', 'Morocco', 31.8, -7.1),
+  'CM': Country('CM', 'کامرون', 'Cameroon', 7.4, 12.4),
+  'TN': Country('TN', 'تونس', 'Tunisia', 33.9, 9.5),
+  'DZ': Country('DZ', 'الجزایر', 'Algeria', 28.0, 1.7),
+  'PA': Country('PA', 'پاناما', 'Panama', 8.5, -80.8),
+  'CR': Country('CR', 'کاستاریکا', 'Costa Rica', 9.7, -83.8),
+  'EC': Country('EC', 'اکوادور', 'Ecuador', -1.8, -78.2),
+  'VE': Country('VE', 'ونزوئلا', 'Venezuela', 6.4, -66.6),
+  // Representative points from google/dspl canonical countries.csv.
+  'AD': Country('AD', "آندورا", "Andorra", 42.546245, 1.601554),
+  'AG': Country('AG', "آنتیگوا و باربودا", "Antigua & Barbuda", 17.060816, -61.796428),
+  'AI': Country('AI', "آنگویلا", "Anguilla", 18.220554, -63.068615),
+  'AO': Country('AO', "آنگولا", "Angola", -11.202692, 17.873887),
+  'AQ': Country('AQ', "جنوبگان", "Antarctica", -75.250973, -0.071389),
+  'AS': Country('AS', "ساموآی امریکا", "American Samoa", -14.270972, -170.132217),
+  'AW': Country('AW', "آروبا", "Aruba", 12.52111, -69.968338),
+  'BA': Country('BA', "بوسنی و هرزگوین", "Bosnia & Herzegovina", 43.915886, 17.679076),
+  'BB': Country('BB', "باربادوس", "Barbados", 13.193887, -59.543198),
+  'BF': Country('BF', "بورکینافاسو", "Burkina Faso", 12.238333, -1.561593),
+  'BI': Country('BI', "بوروندی", "Burundi", -3.373056, 29.918886),
+  'BJ': Country('BJ', "بنین", "Benin", 9.30769, 2.315834),
+  'BM': Country('BM', "برمودا", "Bermuda", 32.321384, -64.75737),
+  'BN': Country('BN', "برونئی", "Brunei", 4.535277, 114.727669),
+  'BO': Country('BO', "بولیوی", "Bolivia", -16.290154, -63.588653),
+  'BS': Country('BS', "باهاما", "Bahamas", 25.03428, -77.39628),
+  'BT': Country('BT', "بوتان", "Bhutan", 27.514162, 90.433601),
+  'BV': Country('BV', "جزیرهٔ بووه", "Bouvet Island", -54.423199, 3.413194),
+  'BW': Country('BW', "بوتسوانا", "Botswana", -22.328474, 24.684866),
+  'BZ': Country('BZ', "بلیز", "Belize", 17.189877, -88.49765),
+  'CC': Country('CC', "جزایر کوکوس", "Cocos (Keeling) Islands", -12.164165, 96.870956),
+  'CD': Country('CD', "کنگو - کینشاسا", "Congo - Kinshasa", -4.038333, 21.758664),
+  'CF': Country('CF', "جمهوری افریقای مرکزی", "Central African Republic", 6.611111, 20.939444),
+  'CG': Country('CG', "کنگو - برازویل", "Congo - Brazzaville", -0.228021, 15.827659),
+  'CI': Country('CI', "ساحل عاج", "Côte d’Ivoire", 7.539989, -5.54708),
+  'CK': Country('CK', "جزایر کوک", "Cook Islands", -21.236736, -159.777671),
+  'CU': Country('CU', "کوبا", "Cuba", 21.521757, -77.781167),
+  'CV': Country('CV', "کیپ‌ورد", "Cape Verde", 16.002082, -24.013197),
+  'CX': Country('CX', "جزیرهٔ کریسمس", "Christmas Island", -10.447525, 105.690449),
+  'DJ': Country('DJ', "جیبوتی", "Djibouti", 11.825138, 42.590275),
+  'DM': Country('DM', "دومینیکا", "Dominica", 15.414999, -61.370976),
+  'DO': Country('DO', "جمهوری دومینیکن", "Dominican Republic", 18.735693, -70.162651),
+  'EH': Country('EH', "صحرای غربی", "Western Sahara", 24.215527, -12.885834),
+  'ER': Country('ER', "اریتره", "Eritrea", 15.179384, 39.782334),
+  'ET': Country('ET', "اتیوپی", "Ethiopia", 9.145, 40.489673),
+  'FJ': Country('FJ', "فیجی", "Fiji", -16.578193, 179.414413),
+  'FK': Country('FK', "جزایر فالکلند (ایسلاس مالویناس)", "Falkland Islands (Islas Malvinas)", -51.796253, -59.523613),
+  'FM': Country('FM', "میکرونزی", "Micronesia", 7.425554, 150.550812),
+  'FO': Country('FO', "جزایر فارو", "Faroe Islands", 61.892635, -6.911806),
+  'GA': Country('GA', "گابن", "Gabon", -0.803689, 11.609444),
+  'GD': Country('GD', "گرنادا", "Grenada", 12.262776, -61.604171),
+  'GF': Country('GF', "گویان فرانسه", "French Guiana", 3.933889, -53.125782),
+  'GG': Country('GG', "گرنزی", "Guernsey", 49.465691, -2.585278),
+  'GH': Country('GH', "غنا", "Ghana", 7.946527, -1.023194),
+  'GI': Country('GI', "جبل‌الطارق", "Gibraltar", 36.137741, -5.345374),
+  'GL': Country('GL', "گرینلند", "Greenland", 71.706936, -42.604303),
+  'GM': Country('GM', "گامبیا", "Gambia", 13.443182, -15.310139),
+  'GN': Country('GN', "گینه", "Guinea", 9.945587, -9.696645),
+  'GP': Country('GP', "گوادلوپ", "Guadeloupe", 16.995971, -62.067641),
+  'GQ': Country('GQ', "گینهٔ استوایی", "Equatorial Guinea", 1.650801, 10.267895),
+  'GS': Country('GS', "جورجیای جنوبی و جزایر ساندویچ جنوبی", "South Georgia & South Sandwich Islands", -54.429579, -36.587909),
+  'GT': Country('GT', "گواتمالا", "Guatemala", 15.783471, -90.230759),
+  'GU': Country('GU', "گوام", "Guam", 13.444304, 144.793731),
+  'GW': Country('GW', "گینهٔ بیسائو", "Guinea-Bissau", 11.803749, -15.180413),
+  'GY': Country('GY', "گویان", "Guyana", 4.860416, -58.93018),
+  'HM': Country('HM', "هرد و جزایر مک‌دونالد", "Heard & McDonald Islands", -53.08181, 73.504158),
+  'HN': Country('HN', "هندوراس", "Honduras", 15.199999, -86.241905),
+  'HT': Country('HT', "هائیتی", "Haiti", 18.971187, -72.285215),
+  'IM': Country('IM', "جزیرهٔ من", "Isle of Man", 54.236107, -4.548056),
+  'IO': Country('IO', "قلمرو بریتانیا در اقیانوس هند", "British Indian Ocean Territory", -6.343194, 71.876519),
+  'JE': Country('JE', "جرزی", "Jersey", 49.214439, -2.13125),
+  'JM': Country('JM', "جامائیکا", "Jamaica", 18.109581, -77.297508),
+  'KG': Country('KG', "قرقیزستان", "Kyrgyzstan", 41.20438, 74.766098),
+  'KI': Country('KI', "کیریباتی", "Kiribati", -3.370417, -168.734039),
+  'KM': Country('KM', "کومور", "Comoros", -11.875001, 43.872219),
+  'KN': Country('KN', "سنت کیتس و نویس", "St. Kitts & Nevis", 17.357822, -62.782998),
+  'KP': Country('KP', "کرهٔ شمالی", "North Korea", 40.339852, 127.510093),
+  'KY': Country('KY', "جزایر کِیمن", "Cayman Islands", 19.513469, -80.566956),
+  'LA': Country('LA', "لائوس", "Laos", 19.85627, 102.495496),
+  'LB': Country('LB', "لبنان", "Lebanon", 33.854721, 35.862285),
+  'LC': Country('LC', "سنت لوسیا", "St. Lucia", 13.909444, -60.978893),
+  'LI': Country('LI', "لیختن‌اشتاین", "Liechtenstein", 47.166, 9.555373),
+  'LR': Country('LR', "لیبریا", "Liberia", 6.428055, -9.429499),
+  'LS': Country('LS', "لسوتو", "Lesotho", -29.609988, 28.233608),
+  'LY': Country('LY', "لیبی", "Libya", 26.3351, 17.228331),
+  'MC': Country('MC', "موناکو", "Monaco", 43.750298, 7.412841),
+  'ME': Country('ME', "مونته‌نگرو", "Montenegro", 42.708678, 19.37439),
+  'MG': Country('MG', "ماداگاسکار", "Madagascar", -18.766947, 46.869107),
+  'MH': Country('MH', "جزایر مارشال", "Marshall Islands", 7.131474, 171.184478),
+  'MK': Country('MK', "مقدونیهٔ شمالی", "North Macedonia", 41.608635, 21.745275),
+  'ML': Country('ML', "مالی", "Mali", 17.570692, -3.996166),
+  'MM': Country('MM', "میانمار (برمه)", "Myanmar (Burma)", 21.913965, 95.956223),
+  'MO': Country('MO', "ماکائو", "Macao", 22.198745, 113.543873),
+  'MP': Country('MP', "جزایر ماریانای شمالی", "Northern Mariana Islands", 17.33083, 145.38469),
+  'MQ': Country('MQ', "مارتینیک", "Martinique", 14.641528, -61.024174),
+  'MR': Country('MR', "موریتانی", "Mauritania", 21.00789, -10.940835),
+  'MS': Country('MS', "مونت‌سرات", "Montserrat", 16.742498, -62.187366),
+  'MT': Country('MT', "مالت", "Malta", 35.937496, 14.375416),
+  'MU': Country('MU', "موریس", "Mauritius", -20.348404, 57.552152),
+  'MV': Country('MV', "مالدیو", "Maldives", 3.202778, 73.22068),
+  'MW': Country('MW', "مالاوی", "Malawi", -13.254308, 34.301525),
+  'MZ': Country('MZ', "موزامبیک", "Mozambique", -18.665695, 35.529562),
+  'NA': Country('NA', "نامیبیا", "Namibia", -22.95764, 18.49041),
+  'NC': Country('NC', "کالدونیای جدید", "New Caledonia", -20.904305, 165.618042),
+  'NE': Country('NE', "نیجر", "Niger", 17.607789, 8.081666),
+  'NF': Country('NF', "جزیرهٔ نورفولک", "Norfolk Island", -29.040835, 167.954712),
+  'NI': Country('NI', "نیکاراگوئه", "Nicaragua", 12.865416, -85.207229),
+  'NP': Country('NP', "نپال", "Nepal", 28.394857, 84.124008),
+  'NR': Country('NR', "نائورو", "Nauru", -0.522778, 166.931503),
+  'NU': Country('NU', "نیوئه", "Niue", -19.054445, -169.867233),
+  'PF': Country('PF', "پلی‌نزی فرانسه", "French Polynesia", -17.679742, -149.406843),
+  'PG': Country('PG', "پاپوا گینهٔ نو", "Papua New Guinea", -6.314993, 143.95555),
+  'PM': Country('PM', "سن پیر و میکلن", "St. Pierre & Miquelon", 46.941936, -56.27111),
+  'PN': Country('PN', "جزایر پیت‌کرن", "Pitcairn Islands", -24.703615, -127.439308),
+  'PR': Country('PR', "پورتوریکو", "Puerto Rico", 18.220833, -66.590149),
+  'PS': Country('PS', "فلسطین", "Palestine", 31.952162, 35.233154),
+  'PW': Country('PW', "پالائو", "Palau", 7.51498, 134.58252),
+  'PY': Country('PY', "پاراگوئه", "Paraguay", -23.442503, -58.443832),
+  'RE': Country('RE', "رئونیون", "Réunion", -21.115141, 55.536384),
+  'RW': Country('RW', "رواندا", "Rwanda", -1.940278, 29.873888),
+  'SB': Country('SB', "جزایر سلیمان", "Solomon Islands", -9.64571, 160.156194),
+  'SC': Country('SC', "سیشل", "Seychelles", -4.679574, 55.491977),
+  'SD': Country('SD', "سودان", "Sudan", 12.862807, 30.217636),
+  'SH': Country('SH', "سنت هلن", "St. Helena", -24.143474, -10.030696),
+  'SJ': Country('SJ', "سوالبارد و یان ماین", "Svalbard & Jan Mayen", 77.553604, 23.670272),
+  'SL': Country('SL', "سیرالئون", "Sierra Leone", 8.460555, -11.779889),
+  'SM': Country('SM', "سان‌مارینو", "San Marino", 43.94236, 12.457777),
+  'SN': Country('SN', "سنگال", "Senegal", 14.497401, -14.452362),
+  'SO': Country('SO', "سومالی", "Somalia", 5.152149, 46.199616),
+  'SR': Country('SR', "سورینام", "Suriname", 3.919305, -56.027783),
+  'ST': Country('ST', "سائوتومه و پرینسیپ", "São Tomé & Príncipe", 0.18636, 6.613081),
+  'SV': Country('SV', "السالوادور", "El Salvador", 13.794185, -88.89653),
+  'SY': Country('SY', "سوریه", "Syria", 34.802075, 38.996815),
+  'SZ': Country('SZ', "اسواتینی", "Eswatini", -26.522503, 31.465866),
+  'TC': Country('TC', "جزایر تورکس و کایکوس", "Turks & Caicos Islands", 21.694025, -71.797928),
+  'TD': Country('TD', "چاد", "Chad", 15.454166, 18.732207),
+  'TF': Country('TF', "سرزمین‌های جنوبی فرانسه", "French Southern Territories", -49.280366, 69.348557),
+  'TG': Country('TG', "توگو", "Togo", 8.619543, 0.824782),
+  'TJ': Country('TJ', "تاجیکستان", "Tajikistan", 38.861034, 71.276093),
+  'TK': Country('TK', "توکلائو", "Tokelau", -8.967363, -171.855881),
+  'TL': Country('TL', "تیمور-لسته", "Timor-Leste", -8.874217, 125.727539),
+  'TM': Country('TM', "ترکمنستان", "Turkmenistan", 38.969719, 59.556278),
+  'TO': Country('TO', "تونگا", "Tonga", -21.178986, -175.198242),
+  'TT': Country('TT', "ترینیداد و توباگو", "Trinidad & Tobago", 10.691803, -61.222503),
+  'TV': Country('TV', "تووالو", "Tuvalu", -7.109535, 177.64933),
+  'TZ': Country('TZ', "تانزانیا", "Tanzania", -6.369028, 34.888822),
+  'UG': Country('UG', "اوگاندا", "Uganda", 1.373333, 32.290275),
+  'UY': Country('UY', "اروگوئه", "Uruguay", -32.522779, -55.765835),
+  'VA': Country('VA', "واتیکان", "Vatican City", 41.902916, 12.453389),
+  'VC': Country('VC', "سنت وینسنت و گرنادین", "St. Vincent & Grenadines", 12.984305, -61.287228),
+  'VG': Country('VG', "جزایر ویرجین بریتانیا", "British Virgin Islands", 18.420695, -64.639968),
+  'VI': Country('VI', "جزایر ویرجین ایالات متحده", "U.S. Virgin Islands", 18.335765, -64.896335),
+  'VU': Country('VU', "وانواتو", "Vanuatu", -15.376706, 166.959158),
+  'WF': Country('WF', "والیس و فوتونا", "Wallis & Futuna", -13.768752, -177.156097),
+  'WS': Country('WS', "ساموآ", "Samoa", -13.759029, -172.104629),
+  'XK': Country('XK', "کوزوو", "Kosovo", 42.602636, 20.902977),
+  'YE': Country('YE', "یمن", "Yemen", 15.552727, 48.516388),
+  'YT': Country('YT', "مایوت", "Mayotte", -12.8275, 45.166244),
+  'ZM': Country('ZM', "زامبیا", "Zambia", -13.133897, 27.849332),
+  'ZW': Country('ZW', "زیمبابوه", "Zimbabwe", -19.015438, 29.154857),
+  'BQ': Country('BQ', "کارائیب هلند", "Caribbean Netherlands", 12.18, -68.24),
+  'CW': Country('CW', "کوراسائو", "Curaçao", 12.17, -68.99),
+  'SX': Country('SX', "سنت مارتن", "Sint Maarten", 18.04, -63.05),
+  'SS': Country('SS', "سودان جنوبی", "South Sudan", 7.86, 29.69),
+  'UM': Country('UM', "جزایر دورافتادهٔ آمریکا", "US Outlying Islands", 19.28, 166.62),
+  'AX': Country('AX', 'جزایر آلند', 'Åland Islands', 60.18, 19.92),
+  'BL': Country('BL', 'سن بارتلمی', 'Saint Barthélemy', 17.90, -62.83),
+  'MF': Country('MF', 'سن مارتن', 'Saint Martin', 18.08, -63.05),
+};
+
+Country countryOf(String? iso) => countries[iso] ?? unknownCountry;
+
+const _aliases = <String, String>{
+  'united kingdom': 'GB',
+  'united states': 'US',
+  'south africa': 'ZA',
+  'deutschland': 'DE',
+  'netherlands': 'NL',
+  'los angeles': 'US',
+  'switzerland': 'CH',
+  'philippines': 'PH',
+  'kazakhstan': 'KZ',
+  'luxembourg': 'LU',
+  'singapore': 'SG',
+  'hong kong': 'HK',
+  'australia': 'AU',
+  'indonesia': 'ID',
+  'frankfurt': 'DE',
+  'amsterdam': 'NL',
+  'stockholm': 'SE',
+  'lithuania': 'LT',
+  'argentina': 'AR',
+  'emirates': 'AE',
+  'hongkong': 'HK',
+  'helsinki': 'FI',
+  'istanbul': 'TR',
+  'new york': 'US',
+  'bulgaria': 'BG',
+  'thailand': 'TH',
+  'malaysia': 'MY',
+  'cameroon': 'CM',
+  'portugal': 'PT',
+  'america': 'US',
+  'england': 'GB',
+  'britain': 'GB',
+  'germany': 'DE',
+  'holland': 'NL',
+  'finland': 'FI',
+  'türkiye': 'TR',
+  'turkiye': 'TR',
+  'vietnam': 'VN',
+  'albania': 'AL',
+  'seattle': 'US',
+  'chicago': 'US',
+  'toronto': 'CA',
+  'austria': 'AT',
+  'romania': 'RO',
+  'ukraine': 'UA',
+  'estonia': 'EE',
+  'armenia': 'AM',
+  'georgia': 'GE',
+  'bahrain': 'BH',
+  'ireland': 'IE',
+  'belgium': 'BE',
+  'denmark': 'DK',
+  'hungary': 'HU',
+  'moldova': 'MD',
+  'iceland': 'IS',
+  'france': 'FR',
+  'sweden': 'SE',
+  'norway': 'NO',
+  'poland': 'PL',
+  'russia': 'RU',
+  'turkey': 'TR',
+  'taiwan': 'TW',
+  'canada': 'CA',
+  'london': 'GB',
+  'warsaw': 'PL',
+  'moscow': 'RU',
+  'dallas': 'US',
+  'sydney': 'AU',
+  'latvia': 'LV',
+  'brazil': 'BR',
+  'mexico': 'MX',
+  'israel': 'IL',
+  'greece': 'GR',
+  'serbia': 'RS',
+  'cyprus': 'CY',
+  'dubai': 'AE',
+  'japan': 'JP',
+  'tokyo': 'JP',
+  'korea': 'KR',
+  'india': 'IN',
+  'china': 'CN',
+  'paris': 'FR',
+  'miami': 'US',
+  'spain': 'ES',
+  'italy': 'IT',
+  'saudi': 'SA',
+  'qatar': 'QA',
+  'czech': 'CZ',
+  'chile': 'CL',
+  'iran': 'IR',
+  'usa': 'US',
+  'uae': 'AE',
+  'uk': 'GB',
+};
+
+/// Country hint from a profile name: flag emoji, ISO token, English or
+/// Persian name. A measured exit country always overrides this hint.
+String? countryFromName(String name) {
+  final runes = name.runes.toList(growable: false);
+  for (var i = 0; i + 1 < runes.length; i++) {
+    final a = runes[i], b = runes[i + 1];
+    if (a >= 0x1F1E6 && a <= 0x1F1FF && b >= 0x1F1E6 && b <= 0x1F1FF) {
+      var iso = String.fromCharCodes([a - 0x1F1E6 + 65, b - 0x1F1E6 + 65]);
+      if (iso == 'UK') iso = 'GB';
+      if (countries.containsKey(iso)) return iso;
+    }
+  }
+  for (final m in _isoToken.allMatches(name)) {
+    var iso = m.group(1)!;
+    if (iso == 'UK') iso = 'GB';
+    if (countries.containsKey(iso) && !_ambiguous.contains(iso)) return iso;
+  }
+  final lower = name.toLowerCase();
+  for (final e in _aliases.entries) {
+    if (lower.contains(e.key)) return e.value;
+  }
+  for (final c in countries.values) {
+    if (name.contains(c.fa) || lower == c.en.toLowerCase()) return c.iso;
+  }
+  return null;
+}
+
+final _isoToken = RegExp(r'(?<![A-Za-z])([A-Z]{2})(?![A-Za-z])');
+const _ambiguous = {'SS','WS','CD','BY','AS','AT','BE','ME','MY','AD','DO','SO','TV','FM','AI','IO','GG','LA','GE','TO','IN', 'IS', 'IT', 'AM', 'ID', 'NO', 'OM', 'CM'};
+
+/// Unit vectors of land dots on a 9000-point Fibonacci sphere (Natural Earth
+/// 110m land, rasterised offline). Stored as cosLat, sinLat, cosLon, sinLon.
+class GlobeGeometry {
+  GlobeGeometry._(this.points, this.count);
+  final Float32List points;
+  final int count;
+  static final GlobeGeometry land = _build();
+
+  static GlobeGeometry _build() {
+    final bits = base64.decode(_landMask);
+    const n = 9000;
+    final ga = math.pi * (3 - math.sqrt(5));
+    final out = <double>[];
+    for (var i = 0; i < n; i++) {
+      if ((bits[i >> 3] >> (i & 7)) & 1 == 0) continue;
+      final y = 1 - (i + 0.5) / n * 2;
+      final r = math.sqrt(1 - y * y);
+      final th = ga * i;
+      final x = math.cos(th) * r, z = math.sin(th) * r;
+      final lat = math.asin(y), lon = math.atan2(z, x);
+      out..add(math.cos(lat))..add(math.sin(lat))..add(math.cos(lon))..add(math.sin(lon));
+    }
+    return GlobeGeometry._(Float32List.fromList(out), out.length ~/ 4);
+  }
+}
+
+const _landMask = 'AAAAAICQEJJCBkJICggIIUMg5gAMhIADMnIAJszMkJhxEvN2ZlNee4t/f+Xt7/2dv7329v73ytp9f3t/f+2tvL2Vt/v3Vt7Oyln5Oysz5+ak3J2VlTNzWmbOyMm5OSE75+70zJyQnzNzen5OzM25OTk35+b03JyWm3Nzem5Oze25OTUn5+b0nJyak3Nzek5Oze25OTUnp+b23Jyak3Nzam5Ozci5OT0nJ2bUnJyYkzMyek5Pzag5GTGn5ubUnJyYU3NyYkZNyKk5OTGnZsTknJiQUzNiYkZNyYkZMTGnZuTEjJyQkTNiakZMyOgZOSWjZ8TUjJiQUTNiSkZPiKkZMSWjJsSUjJ6SUXNiSkZNyCk5NSWnpsSUnJqSU3NqSk5BiSk5JSWnpMSUnJISU3NKSk5BqSkpJSWjoJSUnJISU1BKSk5BKSkoJSWipJQUnJJSUVJKCkxJKSkoJYWippQUkJJSQ0FKCgxJKSkgNYWCpJQUmJJSQUBqCgwJKSkgJYWCgNQUEBJSQUBKCg8BqSkgJIWCgNQUEIJSUkBoCgkBqSkgFIWAgNAUFoJSQkAoCgkBKSggBIWEgBAUEgJSQEAoCgsBIaAgBIWEgpAQEgJSUlEoKgkBIaEgBKSEghBQEgpSUkEIKAkFIaAoBJSEghBQEApSUkEIKAlFIaAgBJSEggBQEAoKUEEAKEhFBaAgABSAggBQEIoKUEEAKEgFBaAgEBWgggBQEIoKQFEgKkAFAaAgFBWggkBUAAoKQEEgKkJFBaAAFBWggkJUAAqKQAEhKkJFRaCAFBShAkJQAIqKQAEhKABFxaCAFBSBAmJQQAqKQAEhKAAHxaiAFBSBAmJQQAqKQAEhKgBFhKCAFBSAAmJQAAoKQAEpKAAFhKAAFBSAAkJQAAoKQAEpKAAFhKAIFBSBIlJQAAoIQFEoKAAFhKAAFBSBIlBQAIoIQFEoKAJFpaAIFBGBolBQAIoIQBEoIgJFIaAIFBGBolBABIoIQBEoIgJFIagIFBGBIlBEBIoCUBEoIgJFoIgIFAWhIlBEBIoCUBEoAkJFoIgIFAWhIlAEBIrAEREoAkJFoAgIFAEhIlAEBIpAEREoAkJFoAgIFAEjIlAEBIpAERAoAkJEoAgIFAEjIFAEhIhAERAoAEZAoAAIEAAiIFAAhIBAARAgAARAgAAIAAACIEAACAAAARAgAARAgAAIAAACIEAACAAAARAAAAQCAAAQAAACAAAACAAAABAAAAQCAAAQAAACIAAACAAAAAAAAAQAAAAQAAAAACAACAAAACAAAAAAAAAQAAAAQAAACAAAACAAAAAAAAAQAAAAQAAAAAAAACAAAAAAAAAAAAAAQAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAACkBISSkRISUkJJSUnpKS2vpKS295aX0/J6f9/N7ft7P6/t5vb/n9/f+//7/';
